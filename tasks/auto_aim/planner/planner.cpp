@@ -125,7 +125,10 @@ Plan Planner::plan(Target target, double bullet_speed)
 
 Plan Planner::plan(std::optional<Target> target, double bullet_speed)
 {
-  if (!target.has_value()) return {false};
+  if (!target.has_value()) {
+    locked_armor_id_ = -1;
+    return {false};
+  }
 
   target->damp_planning_velocity(
     prediction_linear_deadband_, prediction_linear_full_speed_, prediction_angular_deadband_,
@@ -187,11 +190,40 @@ void Planner::setup_pitch_solver(const std::string & config_path)
   pitch_solver_->settings->max_iter = 10;
 }
 
-int Planner::armor_id(const Target & target) const
+int Planner::armor_id(const Target & target)
 {
   const auto armors = target.armor_xyza_list();
-  const int id = target.last_id;
-  return (id >= 0 && id < static_cast<int>(armors.size())) ? id : 0;
+  if (armors.empty()) return 0;
+
+  // 使用装甲板法线与车体中心方向的夹角选择正面可见板，而不是跟随每帧检测 ID
+  const auto state = target.ekf_x();
+  const double center_yaw = std::atan2(state[2], state[0]);
+  auto armor_score = [&](int id) {
+    return std::abs(tools::limit_rad(armors[static_cast<std::size_t>(id)][3] - center_yaw));
+  };
+
+  int best_id = 0;
+  double best_score = armor_score(0);
+  for (int i = 1; i < static_cast<int>(armors.size()); ++i) {
+    const double score = armor_score(i);
+    if (score < best_score) {
+      best_id = i;
+      best_score = score;
+    }
+  }
+
+  if (locked_armor_id_ < 0 || locked_armor_id_ >= static_cast<int>(armors.size())) {
+    locked_armor_id_ = best_id;
+    return locked_armor_id_;
+  }
+
+  const double locked_score = armor_score(locked_armor_id_);
+  constexpr double MAX_VISIBLE_ANGLE = 75.0 / 57.3;
+  constexpr double SWITCH_MARGIN = 12.0 / 57.3;
+  if (locked_score > MAX_VISIBLE_ANGLE || best_score + SWITCH_MARGIN < locked_score) {
+    locked_armor_id_ = best_id;
+  }
+  return locked_armor_id_;
 }
 
 Eigen::Vector4d Planner::armor_xyza(const Target & target, int id) const
