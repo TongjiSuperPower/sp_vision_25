@@ -45,6 +45,13 @@ decision_speed: 7 # rad/s
 high_speed_delay_time: 0.0 # s
 low_speed_delay_time: 0.0 # s planner use this value
 
+#####-----预测稳定性参数-----#####
+# 低速阈值以下的 EKF 速度视为测量噪声，避免静止装甲板被长期外推
+prediction_linear_deadband: 0.05
+prediction_linear_full_speed: 0.25
+prediction_angular_deadband: 0.08
+prediction_angular_full_speed: 0.30
+
 #####-----shooter参数-----#####
 first_tolerance: 3 # 近距离射击容差，degree
 second_tolerance: 2 # 远距离射击容差，degree

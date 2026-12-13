@@ -20,6 +20,23 @@ Planner::Planner(const std::string & config_path)
   high_speed_delay_time_ = tools::read<double>(yaml, "high_speed_delay_time");
   low_speed_delay_time_ = tools::read<double>(yaml, "low_speed_delay_time");
 
+  prediction_linear_deadband_ = 0.05;
+  prediction_linear_full_speed_ = 0.25;
+  prediction_angular_deadband_ = 0.08;
+  prediction_angular_full_speed_ = 0.30;
+  if (yaml["prediction_linear_deadband"]) {
+    prediction_linear_deadband_ = yaml["prediction_linear_deadband"].as<double>();
+  }
+  if (yaml["prediction_linear_full_speed"]) {
+    prediction_linear_full_speed_ = yaml["prediction_linear_full_speed"].as<double>();
+  }
+  if (yaml["prediction_angular_deadband"]) {
+    prediction_angular_deadband_ = yaml["prediction_angular_deadband"].as<double>();
+  }
+  if (yaml["prediction_angular_full_speed"]) {
+    prediction_angular_full_speed_ = yaml["prediction_angular_full_speed"].as<double>();
+  }
+
   setup_yaw_solver(config_path);
   setup_pitch_solver(config_path);
 }
@@ -31,29 +48,42 @@ Plan Planner::plan(Target target, double bullet_speed)
     bullet_speed = 22;
   }
 
-  // 1. Predict fly_time
-  Eigen::Vector3d xyz;
-  auto min_dist = 1e10;
-  for (auto & xyza : target.armor_xyza_list()) {
-    auto dist = xyza.head<2>().norm();
-    if (dist < min_dist) {
-      min_dist = dist;
-      xyz = xyza.head<3>();
-    }
+  // 规划副本先收缩不可信的微小速度，静止目标不会被 EKF 噪声持续外推
+  target.damp_planning_velocity(
+    prediction_linear_deadband_, prediction_linear_full_speed_, prediction_angular_deadband_,
+    prediction_angular_full_speed_);
+
+  // 整个预测时域锁定当前跟踪的装甲板，避免旋转时在四块板之间来回切换
+  const int id = armor_id(target);
+  double fly_time = 0.0;
+  Target predicted = target;
+  for (int iter = 0; iter < 3; ++iter) {
+    predicted = target;
+    predicted.predict(fly_time);
+    const auto xyza = armor_xyza(predicted, id);
+    const double distance = xyza.head<2>().norm();
+    const auto bullet_traj = tools::Trajectory(bullet_speed, distance, xyza.z());
+    if (bullet_traj.unsolvable) return {false};
+    fly_time = bullet_traj.fly_time;
   }
-  auto bullet_traj = tools::Trajectory(bullet_speed, min_dist, xyz.z());
-  target.predict(bullet_traj.fly_time);
+
+  predicted = target;
+  predicted.predict(fly_time);
+  const Eigen::Vector4d predicted_aim_xyza = armor_xyza(predicted, id);
 
   // 2. Get trajectory
   double yaw0;
   Trajectory traj;
   try {
-    yaw0 = aim(target, bullet_speed)(0);
-    traj = get_trajectory(target, yaw0, bullet_speed);
+    yaw0 = aim(predicted, id, bullet_speed)(0);
+    traj = get_trajectory(predicted, id, yaw0, bullet_speed);
   } catch (const std::exception & e) {
     tools::logger()->warn("Unsolvable target {:.2f}", bullet_speed);
     return {false};
   }
+
+  // 红色调试框表示子弹到达时刻锁定的预测装甲板，而不是预测末端位置
+  debug_xyza = predicted_aim_xyza;
 
   // 3. Solve yaw
   Eigen::VectorXd x0(2);
@@ -96,6 +126,10 @@ Plan Planner::plan(Target target, double bullet_speed)
 Plan Planner::plan(std::optional<Target> target, double bullet_speed)
 {
   if (!target.has_value()) return {false};
+
+  target->damp_planning_velocity(
+    prediction_linear_deadband_, prediction_linear_full_speed_, prediction_angular_deadband_,
+    prediction_angular_full_speed_);
 
   double delay_time =
     std::abs(target->ekf_x()[7]) > decision_speed_ ? high_speed_delay_time_ : low_speed_delay_time_;
@@ -153,42 +187,45 @@ void Planner::setup_pitch_solver(const std::string & config_path)
   pitch_solver_->settings->max_iter = 10;
 }
 
-Eigen::Matrix<double, 2, 1> Planner::aim(const Target & target, double bullet_speed)
+int Planner::armor_id(const Target & target) const
 {
-  Eigen::Vector3d xyz;
-  double yaw;
-  auto min_dist = 1e10;
+  const auto armors = target.armor_xyza_list();
+  const int id = target.last_id;
+  return (id >= 0 && id < static_cast<int>(armors.size())) ? id : 0;
+}
 
-  for (auto & xyza : target.armor_xyza_list()) {
-    auto dist = xyza.head<2>().norm();
-    if (dist < min_dist) {
-      min_dist = dist;
-      xyz = xyza.head<3>();
-      yaw = xyza[3];
-    }
-  }
-  debug_xyza = Eigen::Vector4d(xyz.x(), xyz.y(), xyz.z(), yaw);
+Eigen::Vector4d Planner::armor_xyza(const Target & target, int id) const
+{
+  const auto armors = target.armor_xyza_list();
+  return armors.at(static_cast<std::size_t>(id));
+}
 
-  auto azim = std::atan2(xyz.y(), xyz.x());
-  auto bullet_traj = tools::Trajectory(bullet_speed, min_dist, xyz.z());
+Eigen::Matrix<double, 2, 1> Planner::aim(const Target & target, int id, double bullet_speed)
+{
+  const auto xyza = armor_xyza(target, id);
+  const auto xyz = xyza.head<3>();
+  const double distance = xyz.head<2>().norm();
+  const double azim = std::atan2(xyz.y(), xyz.x());
+  const auto bullet_traj = tools::Trajectory(bullet_speed, distance, xyz.z());
   if (bullet_traj.unsolvable) throw std::runtime_error("Unsolvable bullet trajectory!");
 
   return {tools::limit_rad(azim + yaw_offset_), -bullet_traj.pitch - pitch_offset_};
 }
 
-Trajectory Planner::get_trajectory(Target & target, double yaw0, double bullet_speed)
+Trajectory Planner::get_trajectory(
+  Target & target, int id, double yaw0, double bullet_speed)
 {
   Trajectory traj;
 
   target.predict(-DT * (HALF_HORIZON + 1));
-  auto yaw_pitch_last = aim(target, bullet_speed);
+  auto yaw_pitch_last = aim(target, id, bullet_speed);
 
   target.predict(DT);  // [0] = -HALF_HORIZON * DT -> [HHALF_HORIZON] = 0
-  auto yaw_pitch = aim(target, bullet_speed);
+  auto yaw_pitch = aim(target, id, bullet_speed);
 
   for (int i = 0; i < HORIZON; i++) {
     target.predict(DT);
-    auto yaw_pitch_next = aim(target, bullet_speed);
+    auto yaw_pitch_next = aim(target, id, bullet_speed);
 
     auto yaw_vel = tools::limit_rad(yaw_pitch_next(0) - yaw_pitch_last(0)) / (2 * DT);
     auto pitch_vel = (yaw_pitch_next(1) - yaw_pitch_last(1)) / (2 * DT);
