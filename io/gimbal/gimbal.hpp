@@ -92,11 +92,17 @@ private:
   VisionToGimbal tx_data_;
 
   GimbalMode mode_ = GimbalMode::IDLE;
-  GimbalState state_;
+  GimbalState state_{};
   tools::ThreadSafeQueue<std::tuple<Eigen::Quaterniond, std::chrono::steady_clock::time_point>>
     queue_{1000};
 
+  // 检测到下位机 0x5A 协议后置位，后续改用该协议收发云台数据
+  std::atomic<bool> protocol_5a_ = false;
+  // 0x5A 协议暂不携带弹速时的后备值，可通过配置文件覆盖
+  float bullet_speed_default_ = 22.0f;
+
   bool read(uint8_t * buffer, size_t size);
+  void send_5a(bool control, bool fire, float yaw, float pitch);
   void read_thread();
   void reconnect();
 };
