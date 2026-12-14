@@ -3,6 +3,7 @@
 
 #include <Eigen/Dense>
 #include <chrono>
+#include <cstdint>
 #include <optional>
 #include <queue>
 #include <string>
@@ -55,6 +56,8 @@ private:
   int update_count_;
 
   bool is_switch_, is_converged_;
+  // 记录当前目标实际匹配过的装甲板编号，用于判断对面半径是否已经可观测
+  std::uint32_t seen_armor_ids_ = 0;
 
   tools::ExtendedKalmanFilter ekf_;
   std::chrono::steady_clock::time_point t_;
