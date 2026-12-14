@@ -117,23 +117,30 @@ std::list<Target> Tracker::track(
   bool found;
   if (state_ == "lost") {
     found = set_target(armors, t);
+    reset_pending_candidate();
   }
-
-  // 单相机路径发现更高优先级目标时立即接管，避免一直跟随旧目标离开视野
-  else if (
-    (state_ == "tracking" || state_ == "temp_lost") && !armors.empty() &&
-    armors.front().priority < target_.priority) {
-    found = set_target(armors, t);
-    tools::logger()->debug("auto_aim switch target to {}", ARMOR_NAMES[armors.front().name]);
-  }
-
   else {
-    found = update_target(armors, t);
+    const bool has_higher_priority =
+      !armors.empty() && armors.front().priority < target_.priority;
 
-    // 当前目标未匹配但仍有其他候选时，立即接管排序后的最高优先级目标
-    if (!found && !armors.empty()) {
+    if (has_higher_priority && confirm_candidate(armors.front())) {
       found = set_target(armors, t);
-      tools::logger()->debug("auto_aim relock target {}", ARMOR_NAMES[armors.front().name]);
+      reset_pending_candidate();
+      tools::logger()->debug("auto_aim switch target to {}", ARMOR_NAMES[armors.front().name]);
+    } else {
+      found = update_target(armors, t);
+
+      if (found && !has_higher_priority) {
+        reset_pending_candidate();
+      } else if (!has_higher_priority && !armors.empty() &&
+                 confirm_candidate(armors.front())) {
+        // 旧目标消失且新候选连续确认后，再接管排序后的最高优先级目标
+        found = set_target(armors, t);
+        reset_pending_candidate();
+        tools::logger()->debug("auto_aim relock target {}", ARMOR_NAMES[armors.front().name]);
+      } else if (armors.empty()) {
+        reset_pending_candidate();
+      }
     }
   }
 
@@ -239,6 +246,25 @@ std::tuple<omniperception::DetectionResult, std::list<Target>> Tracker::track(
 
   std::list<Target> targets = {target_};
   return {switch_target, targets};
+}
+
+bool Tracker::confirm_candidate(const Armor & armor)
+{
+  if (armor.name == pending_name_ && armor.type == pending_type_) {
+    pending_candidate_count_++;
+  } else {
+    pending_name_ = armor.name;
+    pending_type_ = armor.type;
+    pending_candidate_count_ = 1;
+  }
+  return pending_candidate_count_ >= 2;
+}
+
+void Tracker::reset_pending_candidate()
+{
+  pending_name_ = ArmorName::not_armor;
+  pending_type_ = ArmorType::small;
+  pending_candidate_count_ = 0;
 }
 
 void Tracker::state_machine(bool found)
