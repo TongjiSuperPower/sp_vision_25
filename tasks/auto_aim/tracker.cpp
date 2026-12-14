@@ -9,6 +9,63 @@
 
 namespace auto_aim
 {
+namespace
+{
+// 推理偶发耗时约100ms时仍保留目标，只有超过200ms才判定为相机长时间中断
+constexpr double MAX_FRAME_DT = 0.2;
+
+// 根据配置模式补齐装甲板优先级，避免未初始化值影响目标排序和接管
+ArmorPriority priority_for(ArmorName name, int mode)
+{
+  if (mode == 2) {
+    switch (name) {
+      case ArmorName::two:
+        return ArmorPriority::first;
+      case ArmorName::one:
+      case ArmorName::three:
+      case ArmorName::four:
+      case ArmorName::five:
+        return ArmorPriority::second;
+      case ArmorName::sentry:
+      case ArmorName::outpost:
+      case ArmorName::base:
+      case ArmorName::not_armor:
+        return ArmorPriority::third;
+    }
+  }
+
+  switch (name) {
+    case ArmorName::three:
+    case ArmorName::four:
+      return ArmorPriority::first;
+    case ArmorName::one:
+      return ArmorPriority::second;
+    case ArmorName::five:
+    case ArmorName::sentry:
+      return ArmorPriority::third;
+    case ArmorName::two:
+      return ArmorPriority::forth;
+    case ArmorName::outpost:
+    case ArmorName::base:
+    case ArmorName::not_armor:
+      return ArmorPriority::fifth;
+  }
+  return ArmorPriority::fifth;
+}
+
+void set_priorities(std::list<Armor> & armors, int mode)
+{
+  for (auto & armor : armors) armor.priority = priority_for(armor.name, mode);
+}
+
+// 使用归一化中心距离，避免相机分辨率变化后固定像素中心失效
+double center_distance(const Armor & armor)
+{
+  const cv::Point2f image_center(0.5F, 0.5F);
+  return cv::norm(armor.center_norm - image_center);
+}
+}  // namespace
+
 Tracker::Tracker(const std::string & config_path, Solver & solver)
 : solver_{solver},
   detect_count_(0),
@@ -24,6 +81,7 @@ Tracker::Tracker(const std::string & config_path, Solver & solver)
   max_temp_lost_count_ = yaml["max_temp_lost_count"].as<int>();
   outpost_max_temp_lost_count_ = yaml["outpost_max_temp_lost_count"].as<int>();
   normal_temp_lost_count_ = max_temp_lost_count_;
+  if (yaml["mode"]) priority_mode_ = yaml["mode"].as<int>();
 }
 
 std::string Tracker::state() const { return state_; }
@@ -35,7 +93,7 @@ std::list<Target> Tracker::track(
   last_timestamp_ = t;
 
   // 时间间隔过长，说明可能发生了相机离线
-  if (state_ != "lost" && dt > 0.1) {
+  if (state_ != "lost" && dt > MAX_FRAME_DT) {
     tools::logger()->warn("[Tracker] Large dt: {:.3f}s", dt);
     state_ = "lost";
   }
@@ -49,21 +107,30 @@ std::list<Target> Tracker::track(
   //            solver_.oupost_reprojection_error(a, -15 * CV_PI / 180.0);
   // });
 
-  // 优先选择靠近图像中心的装甲板
+  // 先补齐优先级，再在同优先级中选择靠近画面中心的装甲板
+  set_priorities(armors, priority_mode_);
   armors.sort([](const Armor & a, const Armor & b) {
-    cv::Point2f img_center(1440 / 2, 1080 / 2);  // TODO
-    auto distance_1 = cv::norm(a.center - img_center);
-    auto distance_2 = cv::norm(b.center - img_center);
-    return distance_1 < distance_2;
+    if (a.priority != b.priority) return a.priority < b.priority;
+    return center_distance(a) < center_distance(b);
   });
-
-  // 按优先级排序，优先级最高在首位(优先级越高数字越小，1的优先级最高)
-  armors.sort(
-    [](const auto_aim::Armor & a, const auto_aim::Armor & b) { return a.priority < b.priority; });
 
   bool found;
   if (state_ == "lost") {
     found = set_target(armors, t);
+  }
+
+  // 单相机路径发现更高优先级目标时立即接管，避免一直跟随旧目标离开视野
+  else if (
+    (state_ == "tracking" || state_ == "temp_lost") && !armors.empty() &&
+    armors.front().priority < target_.priority) {
+    found = set_target(armors, t);
+    tools::logger()->debug("auto_aim switch target to {}", ARMOR_NAMES[armors.front().name]);
+  }
+
+  // 当前目标短暂丢失后，连续两帧出现有效候选则快速重锁，减少重新识别等待
+  else if (state_ == "temp_lost" && temp_lost_count_ >= 2 && !armors.empty()) {
+    found = set_target(armors, t);
+    tools::logger()->debug("auto_aim relock target {}", ARMOR_NAMES[armors.front().name]);
   }
 
   else {
@@ -109,21 +176,17 @@ std::tuple<omniperception::DetectionResult, std::list<Target>> Tracker::track(
   last_timestamp_ = t;
 
   // 时间间隔过长，说明可能发生了相机离线
-  if (state_ != "lost" && dt > 0.1) {
+  if (state_ != "lost" && dt > MAX_FRAME_DT) {
     tools::logger()->warn("[Tracker] Large dt: {:.3f}s", dt);
     state_ = "lost";
   }
 
-  // 优先选择靠近图像中心的装甲板
+  // 先补齐优先级，再在同优先级中选择靠近画面中心的装甲板
+  set_priorities(armors, priority_mode_);
   armors.sort([](const Armor & a, const Armor & b) {
-    cv::Point2f img_center(1440 / 2, 1080 / 2);  // TODO
-    auto distance_1 = cv::norm(a.center - img_center);
-    auto distance_2 = cv::norm(b.center - img_center);
-    return distance_1 < distance_2;
+    if (a.priority != b.priority) return a.priority < b.priority;
+    return center_distance(a) < center_distance(b);
   });
-
-  // 按优先级排序，优先级最高在首位(优先级越高数字越小，1的优先级最高)
-  armors.sort([](const Armor & a, const Armor & b) { return a.priority < b.priority; });
 
   bool found;
   if (state_ == "lost") {
