@@ -255,6 +255,8 @@ Trajectory Planner::get_trajectory(
   target.predict(DT);  // [0] = -HALF_HORIZON * DT -> [HHALF_HORIZON] = 0
   auto yaw_pitch = aim(target, id, bullet_speed);
 
+  // 参考轨迹连续展开 yaw，避免目标顺时针跨越 ±π 时产生 2π 跳变
+  double reference_yaw = tools::limit_rad(yaw_pitch(0) - yaw0);
   for (int i = 0; i < HORIZON; i++) {
     target.predict(DT);
     auto yaw_pitch_next = aim(target, id, bullet_speed);
@@ -262,7 +264,8 @@ Trajectory Planner::get_trajectory(
     auto yaw_vel = tools::limit_rad(yaw_pitch_next(0) - yaw_pitch_last(0)) / (2 * DT);
     auto pitch_vel = (yaw_pitch_next(1) - yaw_pitch_last(1)) / (2 * DT);
 
-    traj.col(i) << tools::limit_rad(yaw_pitch(0) - yaw0), yaw_vel, yaw_pitch(1), pitch_vel;
+    traj.col(i) << reference_yaw, yaw_vel, yaw_pitch(1), pitch_vel;
+    reference_yaw += tools::limit_rad(yaw_pitch_next(0) - yaw_pitch(0));
 
     yaw_pitch_last = yaw_pitch;
     yaw_pitch = yaw_pitch_next;
