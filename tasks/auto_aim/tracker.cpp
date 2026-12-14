@@ -127,14 +127,14 @@ std::list<Target> Tracker::track(
     tools::logger()->debug("auto_aim switch target to {}", ARMOR_NAMES[armors.front().name]);
   }
 
-  // 当前目标短暂丢失后，连续两帧出现有效候选则快速重锁，减少重新识别等待
-  else if (state_ == "temp_lost" && temp_lost_count_ >= 2 && !armors.empty()) {
-    found = set_target(armors, t);
-    tools::logger()->debug("auto_aim relock target {}", ARMOR_NAMES[armors.front().name]);
-  }
-
   else {
     found = update_target(armors, t);
+
+    // 当前目标未匹配但仍有其他候选时，立即接管排序后的最高优先级目标
+    if (!found && !armors.empty()) {
+      found = set_target(armors, t);
+      tools::logger()->debug("auto_aim relock target {}", ARMOR_NAMES[armors.front().name]);
+    }
   }
 
   state_machine(found);
@@ -156,7 +156,8 @@ std::list<Target> Tracker::track(
     return {};
   }
 
-  if (state_ == "lost") return {};
+  // 短时丢失期间不再向规划器输出旧预测目标，避免云台继续沿旧速度运动
+  if (state_ == "lost" || (state_ == "temp_lost" && !found)) return {};
 
   std::list<Target> targets = {target_};
   return targets;
