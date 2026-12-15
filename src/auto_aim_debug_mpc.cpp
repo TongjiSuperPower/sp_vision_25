@@ -41,8 +41,7 @@ int main(int argc, char * argv[])
   io::Gimbal gimbal(config_path);
   io::Camera camera(config_path);
 
-  // 调试入口保留重投影窗口，关闭额外检测窗口以降低 OpenCV/NoMachine 渲染负载
-  auto_aim::YOLO yolo(config_path, false);
+  auto_aim::YOLO yolo(config_path, true);
   auto_aim::Solver solver(config_path);
   auto_aim::Tracker tracker(config_path, solver);
   auto_aim::Planner planner(config_path);
@@ -54,7 +53,6 @@ int main(int argc, char * argv[])
   std::atomic<bool> quit = false;
   auto plan_thread = std::thread([&]() {
     auto t0 = std::chrono::steady_clock::now();
-    auto last_plot_time = t0 - 100ms;
     uint16_t last_bullet_count = 0;
 
     while (!quit) {
@@ -112,11 +110,7 @@ int main(int argc, char * argv[])
         data["w"] = 0.0;
       }
 
-      // 控制线程保持约 100Hz，PlotJuggler 仅以 20Hz 发送，降低 NoMachine 曲线渲染负载
-      if (tools::delta_time(now, last_plot_time) >= 0.05) {
-        plotter.plot(data);
-        last_plot_time = now;
-      }
+      plotter.plot(data);
 
       std::this_thread::sleep_for(10ms);
     }
