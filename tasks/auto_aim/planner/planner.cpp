@@ -218,8 +218,9 @@ int Planner::armor_id(const Target & target)
   }
 
   const double locked_score = armor_score(locked_armor_id_);
-  constexpr double MAX_VISIBLE_ANGLE = 75.0 / 57.3;
-  constexpr double SWITCH_MARGIN = 12.0 / 57.3;
+  // 提前从旧装甲板切到更正对相机的下一块板，减少目标转到边缘后才换板
+  constexpr double MAX_VISIBLE_ANGLE = 55.0 / 57.3;
+  constexpr double SWITCH_MARGIN = 6.0 / 57.3;
   if (locked_score > MAX_VISIBLE_ANGLE || best_score + SWITCH_MARGIN < locked_score) {
     locked_armor_id_ = best_id;
   }

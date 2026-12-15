@@ -13,6 +13,8 @@ namespace
 {
 // 推理偶发耗时约100ms时仍保留目标，只有超过200ms才判定为相机长时间中断
 constexpr double MAX_FRAME_DT = 0.2;
+// 归一化坐标进入最外侧 1/8 区域时视为接近画面边缘
+constexpr float EDGE_MARGIN = 0.125F;
 
 // 根据配置模式补齐装甲板优先级，避免未初始化值影响目标排序和接管
 ArmorPriority priority_for(ArmorName name, int mode)
@@ -64,6 +66,27 @@ double center_distance(const Armor & armor)
   const cv::Point2f image_center(0.5F, 0.5F);
   return cv::norm(armor.center_norm - image_center);
 }
+
+bool near_edge(const Armor & armor)
+{
+  return armor.center_norm.x < EDGE_MARGIN || armor.center_norm.x > 1.0F - EDGE_MARGIN ||
+         armor.center_norm.y < EDGE_MARGIN || armor.center_norm.y > 1.0F - EDGE_MARGIN;
+}
+
+bool same_target(const Armor & armor, const Target & target)
+{
+  return armor.name == target.name && armor.type == target.armor_type;
+}
+
+const Armor * closest_current_observation(const std::list<Armor> & armors, const Target & target)
+{
+  const Armor * best = nullptr;
+  for (const auto & armor : armors) {
+    if (!same_target(armor, target)) continue;
+    if (best == nullptr || center_distance(armor) < center_distance(*best)) best = &armor;
+  }
+  return best;
+}
 }  // namespace
 
 Tracker::Tracker(const std::string & config_path, Solver & solver)
@@ -110,6 +133,7 @@ std::list<Target> Tracker::track(
   // 先补齐优先级，再在同优先级中选择靠近画面中心的装甲板
   set_priorities(armors, priority_mode_);
   armors.sort([](const Armor & a, const Armor & b) {
+    if (near_edge(a) != near_edge(b)) return !near_edge(a);
     if (a.priority != b.priority) return a.priority < b.priority;
     return center_distance(a) < center_distance(b);
   });
@@ -120,19 +144,45 @@ std::list<Target> Tracker::track(
     reset_pending_candidate();
   }
   else {
-    const bool has_higher_priority =
-      !armors.empty() && armors.front().priority < target_.priority;
+    const auto * current_observation = closest_current_observation(armors, target_);
+    const bool current_near_edge = current_observation != nullptr && near_edge(*current_observation);
+    const Armor * switch_candidate = nullptr;
 
-    if (has_higher_priority && confirm_candidate(armors.front())) {
+    // 当前目标进入边缘区时，优先确认画面中心区域的其他目标
+    if (current_near_edge) {
+      for (const auto & armor : armors) {
+        if (!same_target(armor, target_) && !near_edge(armor)) {
+          switch_candidate = &armor;
+          break;
+        }
+      }
+    }
+
+    // 没有边缘预切换目标时，只允许画面中心区域的高优先级目标主动接管
+    if (switch_candidate == nullptr) {
+      for (const auto & armor : armors) {
+        if (same_target(armor, target_) || near_edge(armor)) continue;
+        if (armor.priority < target_.priority) {
+          switch_candidate = &armor;
+          break;
+        }
+      }
+    }
+
+    if (switch_candidate != nullptr && confirm_candidate(*switch_candidate)) {
       found = set_target(armors, t);
       reset_pending_candidate();
-      tools::logger()->debug("auto_aim switch target to {}", ARMOR_NAMES[armors.front().name]);
+      if (current_near_edge) {
+        tools::logger()->debug("auto_aim edge switch to {}", ARMOR_NAMES[switch_candidate->name]);
+      } else {
+        tools::logger()->debug("auto_aim switch target to {}", ARMOR_NAMES[switch_candidate->name]);
+      }
     } else {
       found = update_target(armors, t);
 
-      if (found && !has_higher_priority) {
+      if (found && switch_candidate == nullptr) {
         reset_pending_candidate();
-      } else if (!has_higher_priority && !armors.empty() &&
+      } else if (switch_candidate == nullptr && !armors.empty() &&
                  confirm_candidate(armors.front())) {
         // 旧目标消失且新候选连续确认后，再接管排序后的最高优先级目标
         found = set_target(armors, t);
