@@ -12,7 +12,9 @@ namespace
 constexpr double SEARCH_DELAY_S = 0.4;
 constexpr double SEGMENT_DURATION_S = 0.65;
 constexpr double YAW_AMPLITUDE_RAD = 30.0 / 57.3;
-constexpr double PITCH_AMPLITUDE_RAD = 2.0 / 57.3;
+// 世界坐标 pitch 向上为负：搜索时在最后瞄准姿态基础上额外抬头8°
+constexpr double SEARCH_PITCH_RAISE_RAD = 8.0 / 57.3;
+constexpr double PITCH_AMPLITUDE_RAD = 3.0 / 57.3;
 constexpr int SEGMENT_COUNT = 10;
 
 // 从当前位置进入 W，再沿原路径返回，端点速度连续且不会从最右侧突然跳回左侧
@@ -40,6 +42,13 @@ constexpr double PITCH_POINTS[SEGMENT_COUNT + 1] = {
   -1.0,
   1.0,
   0.0};
+
+double pitch_offset_for_point(int index)
+{
+  // 首尾保持最后姿态，进入搜索后在抬高8°的基础上上下摆动3°
+  if (index == 0 || index == SEGMENT_COUNT) return 0.0;
+  return -SEARCH_PITCH_RAISE_RAD + PITCH_POINTS[index] * PITCH_AMPLITUDE_RAD;
+}
 
 Plan hold_plan(double yaw, double pitch)
 {
@@ -96,8 +105,8 @@ Plan Searcher::search(
 
   const double yaw_start = YAW_POINTS[segment] * YAW_AMPLITUDE_RAD;
   const double yaw_end = YAW_POINTS[segment + 1] * YAW_AMPLITUDE_RAD;
-  const double pitch_start = PITCH_POINTS[segment] * PITCH_AMPLITUDE_RAD;
-  const double pitch_end = PITCH_POINTS[segment + 1] * PITCH_AMPLITUDE_RAD;
+  const double pitch_start = pitch_offset_for_point(segment);
+  const double pitch_end = pitch_offset_for_point(segment + 1);
 
   Plan plan{};
   plan.control = true;

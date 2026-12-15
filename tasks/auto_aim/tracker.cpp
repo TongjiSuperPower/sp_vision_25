@@ -169,7 +169,7 @@ std::list<Target> Tracker::track(
       }
     }
 
-    if (switch_candidate != nullptr && confirm_candidate(*switch_candidate)) {
+    if (switch_candidate != nullptr && confirm_candidate(*switch_candidate, 2)) {
       found = set_target(armors, t);
       reset_pending_candidate();
       if (current_near_edge) {
@@ -183,8 +183,8 @@ std::list<Target> Tracker::track(
       if (found && switch_candidate == nullptr) {
         reset_pending_candidate();
       } else if (switch_candidate == nullptr && !armors.empty() &&
-                 confirm_candidate(armors.front())) {
-        // 旧目标消失且新候选连续确认后，再接管排序后的最高优先级目标
+                 confirm_candidate(armors.front(), 6)) {
+        // 低优先级候选需连续确认六帧，避免高优先级目标短暂漏检时造成来回切换
         found = set_target(armors, t);
         reset_pending_candidate();
         tools::logger()->debug("auto_aim relock target {}", ARMOR_NAMES[armors.front().name]);
@@ -298,7 +298,7 @@ std::tuple<omniperception::DetectionResult, std::list<Target>> Tracker::track(
   return {switch_target, targets};
 }
 
-bool Tracker::confirm_candidate(const Armor & armor)
+bool Tracker::confirm_candidate(const Armor & armor, int required_count)
 {
   if (armor.name == pending_name_ && armor.type == pending_type_) {
     pending_candidate_count_++;
@@ -307,7 +307,7 @@ bool Tracker::confirm_candidate(const Armor & armor)
     pending_type_ = armor.type;
     pending_candidate_count_ = 1;
   }
-  return pending_candidate_count_ >= 2;
+  return pending_candidate_count_ >= required_count;
 }
 
 void Tracker::reset_pending_candidate()
