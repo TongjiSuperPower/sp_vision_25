@@ -37,7 +37,8 @@ private:
   std::thread capture_thread_;
   std::atomic<bool> capturing_;
   std::atomic<bool> capture_quit_;
-  tools::ThreadSafeQueue<CameraData> queue_;
+  // 队列满时覆盖旧帧，确保推理线程始终读取最新画面而不是滞后的旧帧
+  tools::ThreadSafeQueue<CameraData, true> queue_;
 
   int vid_, pid_;
 

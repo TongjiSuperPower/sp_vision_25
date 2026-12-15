@@ -87,7 +87,8 @@ void HikRobot::capture_start()
   set_enum_value("GainAuto", MV_GAIN_MODE_OFF);
   set_float_value("ExposureTime", exposure_us_);
   set_float_value("Gain", gain_);
-  MV_CC_SetFrameRate(handle_, 150);
+  // 推理线程无法消费 150FPS；降到 60FPS 可减少无意义像素转换和 CPU/发热负载
+  MV_CC_SetFrameRate(handle_, 60);
 
   ret = MV_CC_StartGrabbing(handle_);
   if (ret != MV_OK) {
