@@ -1,5 +1,6 @@
 #include "planner.hpp"
 
+#include <algorithm>
 #include <vector>
 
 #include "tools/math_tools.hpp"
@@ -120,6 +121,15 @@ Plan Planner::plan(Target target, double bullet_speed)
       traj(0, HALF_HORIZON + shoot_offset_) - yaw_solver_->work->x(0, HALF_HORIZON + shoot_offset_),
       traj(2, HALF_HORIZON + shoot_offset_) -
         pitch_solver_->work->x(0, HALF_HORIZON + shoot_offset_)) < fire_thresh_;
+
+  // MPC 速度未通过 0x5A 下发，限制位置修正量，避免求解器尖峰造成目标预判过度
+  constexpr float MAX_MPC_CORRECTION = 0.2F / 57.3F;
+  const float yaw_correction = tools::limit_rad(plan.yaw - plan.target_yaw);
+  const float pitch_correction = plan.pitch - plan.target_pitch;
+  plan.yaw = tools::limit_rad(
+    plan.target_yaw + std::clamp(yaw_correction, -MAX_MPC_CORRECTION, MAX_MPC_CORRECTION));
+  plan.pitch =
+    plan.target_pitch + std::clamp(pitch_correction, -MAX_MPC_CORRECTION, MAX_MPC_CORRECTION);
   return plan;
 }
 
