@@ -79,6 +79,8 @@ can_interface: "can0"
 
 #####-----gimbal参数-----#####
 com_port: "/dev/gimbal"
+# 0x5A 遥测暂不携带弹速，先使用实测弹速；更换弹丸或摩擦轮转速后需重新标定
+bullet_speed_default: 22
 
 #####-----planner-----#####
 fire_thresh: 0.003

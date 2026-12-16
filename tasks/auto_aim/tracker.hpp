@@ -38,6 +38,12 @@ private:
   int temp_lost_count_;
   int outpost_max_temp_lost_count_;
   int normal_temp_lost_count_;
+  // 当前目标优先级策略，取值与配置中的 mode 保持一致
+  int priority_mode_ = 1;
+  // 候选目标需要连续出现两帧后才允许切换，抑制单帧误识别造成的抖动
+  ArmorName pending_name_ = ArmorName::not_armor;
+  ArmorType pending_type_ = ArmorType::small;
+  int pending_candidate_count_ = 0;
   std::string state_, pre_state_;
   Target target_;
   std::chrono::steady_clock::time_point last_timestamp_;
@@ -48,6 +54,10 @@ private:
   bool set_target(std::list<Armor> & armors, std::chrono::steady_clock::time_point t);
 
   bool update_target(std::list<Armor> & armors, std::chrono::steady_clock::time_point t);
+
+  bool confirm_candidate(const Armor & armor, int required_count);
+
+  void reset_pending_candidate();
 };
 
 }  // namespace auto_aim

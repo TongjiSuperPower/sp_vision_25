@@ -9,6 +9,7 @@
 #include "io/camera.hpp"
 #include "io/gimbal/gimbal.hpp"
 #include "tasks/auto_aim/planner/planner.hpp"
+#include "tasks/auto_aim/searcher.hpp"
 #include "tasks/auto_aim/solver.hpp"
 #include "tasks/auto_aim/tracker.hpp"
 #include "tasks/auto_aim/yolo.hpp"
@@ -44,6 +45,7 @@ int main(int argc, char * argv[])
   auto_aim::Solver solver(config_path);
   auto_aim::Tracker tracker(config_path, solver);
   auto_aim::Planner planner(config_path);
+  auto_aim::Searcher searcher;
 
   tools::ThreadSafeQueue<std::optional<auto_aim::Target>, true> target_queue(1);
   target_queue.push(std::nullopt);
@@ -56,7 +58,17 @@ int main(int argc, char * argv[])
     while (!quit) {
       auto target = target_queue.front();
       auto gs = gimbal.state();
-      auto plan = planner.plan(target, gs.bullet_speed);
+      auto now = std::chrono::steady_clock::now();
+
+      auto_aim::Plan plan{};
+      if (target.has_value()) plan = planner.plan(target, gs.bullet_speed);
+
+      if (plan.control) {
+        searcher.observe_target(plan, now);
+      } else {
+        // 目标短暂丢失时保持最后姿态，超时后执行 fire=false 的往返 W 型搜索
+        plan = searcher.search(now, gs.yaw, gs.pitch);
+      }
 
       gimbal.send(
         plan.control, plan.fire, plan.yaw, plan.yaw_vel, plan.yaw_acc, plan.pitch, plan.pitch_vel,

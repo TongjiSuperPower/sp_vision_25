@@ -9,6 +9,86 @@
 
 namespace auto_aim
 {
+namespace
+{
+// 推理偶发耗时约100ms时仍保留目标，只有超过200ms才判定为相机长时间中断
+constexpr double MAX_FRAME_DT = 0.2;
+// 归一化坐标进入最外侧 1/8 区域时视为接近画面边缘
+constexpr float EDGE_MARGIN = 0.125F;
+
+// 根据配置模式补齐装甲板优先级，避免未初始化值影响目标排序和接管
+ArmorPriority priority_for(ArmorName name, int mode)
+{
+  if (mode == 2) {
+    switch (name) {
+      case ArmorName::two:
+        return ArmorPriority::first;
+      case ArmorName::one:
+      case ArmorName::three:
+      case ArmorName::four:
+      case ArmorName::five:
+        return ArmorPriority::second;
+      case ArmorName::sentry:
+      case ArmorName::outpost:
+      case ArmorName::base:
+      case ArmorName::not_armor:
+        return ArmorPriority::third;
+    }
+  }
+
+  switch (name) {
+    case ArmorName::three:
+    case ArmorName::four:
+      return ArmorPriority::first;
+    case ArmorName::one:
+      return ArmorPriority::second;
+    case ArmorName::five:
+    case ArmorName::sentry:
+      return ArmorPriority::third;
+    case ArmorName::two:
+      return ArmorPriority::forth;
+    case ArmorName::outpost:
+    case ArmorName::base:
+    case ArmorName::not_armor:
+      return ArmorPriority::fifth;
+  }
+  return ArmorPriority::fifth;
+}
+
+void set_priorities(std::list<Armor> & armors, int mode)
+{
+  for (auto & armor : armors) armor.priority = priority_for(armor.name, mode);
+}
+
+// 使用归一化中心距离，避免相机分辨率变化后固定像素中心失效
+double center_distance(const Armor & armor)
+{
+  const cv::Point2f image_center(0.5F, 0.5F);
+  return cv::norm(armor.center_norm - image_center);
+}
+
+bool near_edge(const Armor & armor)
+{
+  return armor.center_norm.x < EDGE_MARGIN || armor.center_norm.x > 1.0F - EDGE_MARGIN ||
+         armor.center_norm.y < EDGE_MARGIN || armor.center_norm.y > 1.0F - EDGE_MARGIN;
+}
+
+bool same_target(const Armor & armor, const Target & target)
+{
+  return armor.name == target.name && armor.type == target.armor_type;
+}
+
+const Armor * closest_current_observation(const std::list<Armor> & armors, const Target & target)
+{
+  const Armor * best = nullptr;
+  for (const auto & armor : armors) {
+    if (!same_target(armor, target)) continue;
+    if (best == nullptr || center_distance(armor) < center_distance(*best)) best = &armor;
+  }
+  return best;
+}
+}  // namespace
+
 Tracker::Tracker(const std::string & config_path, Solver & solver)
 : solver_{solver},
   detect_count_(0),
@@ -24,6 +104,7 @@ Tracker::Tracker(const std::string & config_path, Solver & solver)
   max_temp_lost_count_ = yaml["max_temp_lost_count"].as<int>();
   outpost_max_temp_lost_count_ = yaml["outpost_max_temp_lost_count"].as<int>();
   normal_temp_lost_count_ = max_temp_lost_count_;
+  if (yaml["mode"]) priority_mode_ = yaml["mode"].as<int>();
 }
 
 std::string Tracker::state() const { return state_; }
@@ -35,7 +116,7 @@ std::list<Target> Tracker::track(
   last_timestamp_ = t;
 
   // 时间间隔过长，说明可能发生了相机离线
-  if (state_ != "lost" && dt > 0.1) {
+  if (state_ != "lost" && dt > MAX_FRAME_DT) {
     tools::logger()->warn("[Tracker] Large dt: {:.3f}s", dt);
     state_ = "lost";
   }
@@ -49,25 +130,68 @@ std::list<Target> Tracker::track(
   //            solver_.oupost_reprojection_error(a, -15 * CV_PI / 180.0);
   // });
 
-  // 优先选择靠近图像中心的装甲板
+  // 先补齐优先级，再在同优先级中选择靠近画面中心的装甲板
+  set_priorities(armors, priority_mode_);
   armors.sort([](const Armor & a, const Armor & b) {
-    cv::Point2f img_center(1440 / 2, 1080 / 2);  // TODO
-    auto distance_1 = cv::norm(a.center - img_center);
-    auto distance_2 = cv::norm(b.center - img_center);
-    return distance_1 < distance_2;
+    if (near_edge(a) != near_edge(b)) return !near_edge(a);
+    if (a.priority != b.priority) return a.priority < b.priority;
+    return center_distance(a) < center_distance(b);
   });
-
-  // 按优先级排序，优先级最高在首位(优先级越高数字越小，1的优先级最高)
-  armors.sort(
-    [](const auto_aim::Armor & a, const auto_aim::Armor & b) { return a.priority < b.priority; });
 
   bool found;
   if (state_ == "lost") {
     found = set_target(armors, t);
+    reset_pending_candidate();
   }
-
   else {
-    found = update_target(armors, t);
+    const auto * current_observation = closest_current_observation(armors, target_);
+    const bool current_near_edge = current_observation != nullptr && near_edge(*current_observation);
+    const Armor * switch_candidate = nullptr;
+
+    // 当前目标进入边缘区时，优先确认画面中心区域的其他目标
+    if (current_near_edge) {
+      for (const auto & armor : armors) {
+        if (!same_target(armor, target_) && !near_edge(armor)) {
+          switch_candidate = &armor;
+          break;
+        }
+      }
+    }
+
+    // 没有边缘预切换目标时，只允许画面中心区域的高优先级目标主动接管
+    if (switch_candidate == nullptr) {
+      for (const auto & armor : armors) {
+        if (same_target(armor, target_) || near_edge(armor)) continue;
+        if (armor.priority < target_.priority) {
+          switch_candidate = &armor;
+          break;
+        }
+      }
+    }
+
+    if (switch_candidate != nullptr && confirm_candidate(*switch_candidate, 2)) {
+      found = set_target(armors, t);
+      reset_pending_candidate();
+      if (current_near_edge) {
+        tools::logger()->debug("auto_aim edge switch to {}", ARMOR_NAMES[switch_candidate->name]);
+      } else {
+        tools::logger()->debug("auto_aim switch target to {}", ARMOR_NAMES[switch_candidate->name]);
+      }
+    } else {
+      found = update_target(armors, t);
+
+      if (found && switch_candidate == nullptr) {
+        reset_pending_candidate();
+      } else if (switch_candidate == nullptr && !armors.empty() &&
+                 confirm_candidate(armors.front(), 6)) {
+        // 低优先级候选需连续确认六帧，避免高优先级目标短暂漏检时造成来回切换
+        found = set_target(armors, t);
+        reset_pending_candidate();
+        tools::logger()->debug("auto_aim relock target {}", ARMOR_NAMES[armors.front().name]);
+      } else if (armors.empty()) {
+        reset_pending_candidate();
+      }
+    }
   }
 
   state_machine(found);
@@ -89,7 +213,8 @@ std::list<Target> Tracker::track(
     return {};
   }
 
-  if (state_ == "lost") return {};
+  // 短时丢失期间不再向规划器输出旧预测目标，避免云台继续沿旧速度运动
+  if (state_ == "lost" || (state_ == "temp_lost" && !found)) return {};
 
   std::list<Target> targets = {target_};
   return targets;
@@ -109,21 +234,17 @@ std::tuple<omniperception::DetectionResult, std::list<Target>> Tracker::track(
   last_timestamp_ = t;
 
   // 时间间隔过长，说明可能发生了相机离线
-  if (state_ != "lost" && dt > 0.1) {
+  if (state_ != "lost" && dt > MAX_FRAME_DT) {
     tools::logger()->warn("[Tracker] Large dt: {:.3f}s", dt);
     state_ = "lost";
   }
 
-  // 优先选择靠近图像中心的装甲板
+  // 先补齐优先级，再在同优先级中选择靠近画面中心的装甲板
+  set_priorities(armors, priority_mode_);
   armors.sort([](const Armor & a, const Armor & b) {
-    cv::Point2f img_center(1440 / 2, 1080 / 2);  // TODO
-    auto distance_1 = cv::norm(a.center - img_center);
-    auto distance_2 = cv::norm(b.center - img_center);
-    return distance_1 < distance_2;
+    if (a.priority != b.priority) return a.priority < b.priority;
+    return center_distance(a) < center_distance(b);
   });
-
-  // 按优先级排序，优先级最高在首位(优先级越高数字越小，1的优先级最高)
-  armors.sort([](const Armor & a, const Armor & b) { return a.priority < b.priority; });
 
   bool found;
   if (state_ == "lost") {
@@ -175,6 +296,25 @@ std::tuple<omniperception::DetectionResult, std::list<Target>> Tracker::track(
 
   std::list<Target> targets = {target_};
   return {switch_target, targets};
+}
+
+bool Tracker::confirm_candidate(const Armor & armor, int required_count)
+{
+  if (armor.name == pending_name_ && armor.type == pending_type_) {
+    pending_candidate_count_++;
+  } else {
+    pending_name_ = armor.name;
+    pending_type_ = armor.type;
+    pending_candidate_count_ = 1;
+  }
+  return pending_candidate_count_ >= required_count;
+}
+
+void Tracker::reset_pending_candidate()
+{
+  pending_name_ = ArmorName::not_armor;
+  pending_type_ = ArmorType::small;
+  pending_candidate_count_ = 0;
 }
 
 void Tracker::state_machine(bool found)
@@ -256,7 +396,8 @@ bool Tracker::set_target(std::list<Armor> & armors, std::chrono::steady_clock::t
   }
 
   else {
-    Eigen::VectorXd P0_dig{{1, 64, 1, 64, 1, 64, 0.4, 100, 1, 1, 1}};
+    // 普通四装甲车的半径先验较明确，收紧 r/l 初始方差，避免单板观测把半径模型拉成负值
+    Eigen::VectorXd P0_dig{{1, 64, 1, 64, 1, 64, 0.4, 100, 1e-3, 1e-3, 1}};
     target_ = Target(armor, t, 0.2, 4, P0_dig);
   }
 

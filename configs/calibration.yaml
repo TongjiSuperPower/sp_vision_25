@@ -1,13 +1,18 @@
 pattern_cols: 10
 pattern_rows: 7
-center_distance_mm: 40
+center_distance_mm: 21.0
 
 R_gimbal2imubody: [1, 0, 0, 0, 1, 0,  0, 0, 1]
 
 camera_name: "hikrobot"
-exposure_ms: 3
-gain: 10.0
+exposure_ms: 10
+gain: 16.9
 vid_pid: "2bdf:0001"
+
+# 720×540 实拍标定内参，重投影误差 0.0621px，并与 standard3.yaml 保持一致
+camera_matrix: [889.35414803811602, 0, 363.23913129477671, 0, 897.00131101616387, 252.83544926795125, 0, 0, 1]
+distort_coeffs: [-0.080614750415514011, 0.16001542524843859, -0.004526871524926545, 0.0019445340966962904, 0]
+com_port: "/dev/gimbal"
 
 #####-----cboard参数-----#####
 quaternion_canid: 0x01

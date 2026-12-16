@@ -1,5 +1,6 @@
 #include "target.hpp"
 
+#include <cmath>
 #include <numeric>
 
 #include "tools/logger.hpp"
@@ -49,7 +50,18 @@ Target::Target(
   ekf_ = tools::ExtendedKalmanFilter(x0, P0, x_add);  //初始化滤波器（预测量、预测量协方差）
 }
 
-Target::Target(double x, double vyaw, double radius, double h) : armor_num_(4)
+Target::Target(double x, double vyaw, double radius, double h)
+: name(one),
+  armor_type(small),
+  priority(fifth),
+  jumped(false),
+  last_id(0),
+  update_count_(0),
+  armor_num_(4),
+  t_(std::chrono::steady_clock::now()),
+  is_switch_(false),
+  is_converged_(false),
+  switch_count_(0)
 {
   Eigen::VectorXd x0{{x, 0, 0, 0, 0, 0, 0, vyaw, radius, 0, h}};
   Eigen::VectorXd P0_dig{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
@@ -135,6 +147,30 @@ void Target::predict(double dt)
   ekf_.predict(F, Q, f);
 }
 
+void Target::damp_planning_velocity(
+  double linear_deadband, double linear_full_speed, double angular_deadband,
+  double angular_full_speed)
+{
+  auto smooth_scale = [](double speed, double deadband, double full_speed) {
+    if (speed <= deadband) return 0.0;
+    if (speed >= full_speed) return 1.0;
+    const double ratio = (speed - deadband) / (full_speed - deadband);
+    return ratio * ratio * (3.0 - 2.0 * ratio);
+  };
+
+  const double linear_speed =
+    std::sqrt(ekf_.x[1] * ekf_.x[1] + ekf_.x[3] * ekf_.x[3] + ekf_.x[5] * ekf_.x[5]);
+  const double linear_scale = smooth_scale(linear_speed, linear_deadband, linear_full_speed);
+  ekf_.x[1] *= linear_scale;
+  ekf_.x[3] *= linear_scale;
+  ekf_.x[5] *= linear_scale;
+
+  const double angular_speed = std::abs(ekf_.x[7]);
+  const double angular_scale =
+    smooth_scale(angular_speed, angular_deadband, angular_full_speed);
+  ekf_.x[7] *= angular_scale;
+}
+
 void Target::update(const Armor & armor)
 {
   // 装甲板匹配
@@ -179,6 +215,8 @@ void Target::update(const Armor & armor)
   if (is_switch_) switch_count_++;
 
   last_id = id;
+  // 只有匹配到至少两块不同装甲板后，r+l 才具有可靠的可观测性
+  seen_armor_ids_ |= (1U << static_cast<unsigned>(id));
   update_count_++;
 
   update_ypda(armor, id);
@@ -241,7 +279,12 @@ std::vector<Eigen::Vector4d> Target::armor_xyza_list() const
 bool Target::diverged() const
 {
   auto r_ok = ekf_.x[8] > 0.05 && ekf_.x[8] < 0.5;
-  auto l_ok = ekf_.x[8] + ekf_.x[9] > 0.05 && ekf_.x[8] + ekf_.x[9] < 0.5;
+  // 仅四装甲车在单板观测时跳过对面半径检查，其余目标类型保持原判定
+  const bool seen_multiple =
+    seen_armor_ids_ != 0U && (seen_armor_ids_ & (seen_armor_ids_ - 1U)) != 0U;
+  const bool check_opposite = armor_num_ != 4 || seen_multiple;
+  auto l_ok = !check_opposite ||
+              (ekf_.x[8] + ekf_.x[9] > 0.05 && ekf_.x[8] + ekf_.x[9] < 0.5);
 
   if (r_ok && l_ok) return false;
 

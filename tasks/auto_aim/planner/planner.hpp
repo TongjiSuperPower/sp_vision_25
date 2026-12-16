@@ -44,6 +44,11 @@ private:
   double pitch_offset_;
   double fire_thresh_;
   double low_speed_delay_time_, high_speed_delay_time_, decision_speed_;
+  double prediction_linear_deadband_;
+  double prediction_linear_full_speed_;
+  double prediction_angular_deadband_;
+  double prediction_angular_full_speed_;
+  int locked_armor_id_ = -1;
 
   TinySolver * yaw_solver_;
   TinySolver * pitch_solver_;
@@ -51,8 +56,10 @@ private:
   void setup_yaw_solver(const std::string & config_path);
   void setup_pitch_solver(const std::string & config_path);
 
-  Eigen::Matrix<double, 2, 1> aim(const Target & target, double bullet_speed);
-  Trajectory get_trajectory(Target & target, double yaw0, double bullet_speed);
+  int armor_id(const Target & target);
+  Eigen::Vector4d armor_xyza(const Target & target, int id) const;
+  Eigen::Matrix<double, 2, 1> aim(const Target & target, int id, double bullet_speed);
+  Trajectory get_trajectory(Target & target, int id, double yaw0, double bullet_speed);
 };
 
 }  // namespace auto_aim
